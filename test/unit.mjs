@@ -351,5 +351,79 @@ check('2FAS plain: 2 entries incl. Steam', tp.entries.length === 2 && tp.entries
   const appV = (/export const VERSION = '([^']+)'/.exec(fs.readFileSync(new URL('../app/app.js', import.meta.url), 'utf8')) || [])[1], norm = v => String(v).replace(/(\.0)+$/, '');
   check('service worker version ' + swV + ' = package ' + pkgV + ' = app ' + appV + ' (new cache each release, the old one dropped)', swV === pkgV && norm(appV) === norm(pkgV));
 }
+// ======== 1.2 ========
+{
+  const mk = (issuer, label, fav, extra) => Object.assign({ id: 'id-' + issuer.replace(/\W/g, '') + label, type: 'totp', issuer, label, secret: 'JBSWY3DPEHPK3PXP', algo: 'SHA1', digits: 6, period: 30, fav: !!fav }, extra || {});
+  const ids = l => l.map(e => e.id.slice(3)).join(',');
+  // ---- a 1.1 vault keeps the order it showed (pinned first, then A-Z), once
+  const d11 = { entries: [mk('zeta', ''), mk('Alpha', ''), mk('mid', '', true), mk('beta', ''), mk('Omega', '', true)] };
+  check('1.2 order: a 1.1 vault is put in the order 1.1 showed (pinned, then A-Z), pos 0..n-1', V.ensureOrder(d11) && ids(d11.entries) === 'mid,Omega,Alpha,beta,zeta' && d11.entries.every((e, i) => e.pos === i) && d11.order === 1, ids(d11.entries));
+  check('1.2 order: only once - after that your order stays', (() => { d11.entries.reverse(); return !V.ensureOrder(d11) && ids(d11.entries) === 'zeta,beta,Alpha,Omega,mid'; })());
+  d11.entries.reverse(); V.renumber(d11.entries);
+  const empty = { entries: [] }; check('1.2 order: a new (empty) vault is marked too, so restored accounts keep the backup\'s order', V.ensureOrder(empty) && empty.order === 1);
+  // ---- move up / down / to, kept inside the pinned or the other group
+  const L = d11.entries;
+  check('1.2 order: move down one', V.moveBy(L, 'id-Alpha', 1) === 3 && ids(L) === 'mid,Omega,beta,Alpha,zeta' && L.every((e, i) => e.pos === i), ids(L));
+  check('1.2 order: move up one', V.moveBy(L, 'id-Alpha', -1) === 2 && ids(L) === 'mid,Omega,Alpha,beta,zeta');
+  check('1.2 order: an unpinned account can\'t go above the pinned ones', V.moveBy(L, 'id-Alpha', -1) === -1 && ids(L) === 'mid,Omega,Alpha,beta,zeta' && V.moveTo(L, 'id-zeta', 0) === 2 && ids(L) === 'mid,Omega,zeta,Alpha,beta', ids(L));
+  check('1.2 order: a pinned account stays among the pinned', V.moveTo(L, 'id-mid', 99) === 1 && ids(L) === 'Omega,mid,zeta,Alpha,beta' && V.moveBy(L, 'id-mid', 1) === -1, ids(L));
+  check('1.2 order: the last one can\'t go further down, the first not up', V.moveBy(L, 'id-beta', 1) === -1 && V.moveBy(L, 'id-Omega', -1) === -1 && V.moveBy(L, 'nope', 1) === -1);
+  const cm = V.canMove(L, 'id-zeta'), cp = V.canMove(L, 'id-Omega'), cl = V.canMove(L, 'id-beta');
+  check('1.2 order: the arrow buttons know the edges (first unpinned: no up; first pinned: no up; last: no down)', !cm.up && cm.down && !cp.up && cp.down && cl.up && !cl.down && cm.index === 2 && cm.count === 5, [cm, cp, cl]);
+  check('1.2 order: the list shows pinned first, each group in your order', ids(V.shown([mk('a', ''), mk('b', '', true), mk('c', ''), mk('d', '', true)])) === 'b,d,a,c');
+  // pinning later: it joins the pinned group where it is in your order; unpinning puts it back among the others
+  L.find(e => e.id === 'id-Alpha').fav = true;
+  check('1.2 order: pinning moves an account up to the pinned group (your order kept)', ids(V.shown(L)) === 'Omega,mid,Alpha,zeta,beta', ids(V.shown(L)));
+  L.find(e => e.id === 'id-Alpha').fav = false;
+  V.sortByName(L); check('1.2 order: Sort A-Z (pinned still first)', ids(L) === 'mid,Omega,Alpha,beta,zeta', ids(L));
+  // ---- kept across a restart (the order is in the encrypted vault)
+  const st12 = V.memoryStorage(), v12 = new V.Vault(st12, { iterations: 100000 });
+  await v12.create('made-up passcode 12');
+  v12.data.entries.push(mk('One', 'a'), mk('Two', 'b'), mk('Three', 'c')); V.ensureOrder(v12.data); V.moveTo(v12.data.entries, 'id-Threec', 0); await v12.save(); v12.lock();
+  const v12b = new V.Vault(st12, { iterations: 100000 }); await v12b.unlock('made-up passcode 12');
+  check('1.2 order: kept after locking and unlocking again (a restart)', ids(v12b.data.entries) === 'Threec,Onea,Twob' && !V.ensureOrder(v12b.data) && ids(v12b.data.entries) === 'Threec,Onea,Twob', ids(v12b.data.entries));
+  check('1.2 order: nothing readable stored (names stay encrypted)', !(await v12b.storedText()).includes('Three'));
+  // ---- kept across backups and restores (file, automatic with a kept key, passcode-locked)
+  const bk = await V.backupKeyFrom('made-up backup pw 12', 100000);
+  const fromFile = V.restoreOrder(await V.readBackup(await V.makeBackupWithKey(v12b.data.entries, bk), 'made-up backup pw 12'));
+  const fromPass = V.restoreOrder(await V.readAnyBackup(await v12b.passcodeBackup(), 'made-up passcode 12'));
+  check('1.2 order: a backup restores in the same order (password backup and passcode-locked automatic backup)', ids(fromFile) === 'Threec,Onea,Twob' && ids(fromPass) === 'Threec,Onea,Twob', [ids(fromFile), ids(fromPass)]);
+  const shuffled = [fromFile[2], fromFile[0], fromFile[1]];
+  check('1.2 order: restore goes by pos, not by where they sit in the file', ids(V.restoreOrder(shuffled)) === 'Threec,Onea,Twob');
+  const old = [mk('zed', ''), mk('Ann', ''), mk('Pin', '', true)];
+  check('1.2 order: a backup from 1.1 (no pos) restores in the order 1.1 showed', ids(V.restoreOrder(old)) === 'Pin,Ann,zed');
+  check('1.2 order: reordering alone doesn\'t count as "not in your latest backup" (fingerprints ignore pos)', (() => { const d = { entries: v12b.data.entries }; V.markBackedUp(d, 'file', Date.now()); V.moveBy(d.entries, 'id-Twob', -1); return V.backupStatus(d, Date.now()).notIn === 0; })());
+  const X12 = await import('../app/exporters.js'), ax = await I.parseAny(await X12.aegisExport(v12b.data.entries, 'made-up aegis pw 12', 1024), 'made-up aegis pw 12');
+  check('1.2 order: the Aegis export (and so the other apps) gets your order', ax.entries.map(e => e.issuer).join() === v12b.data.entries.map(e => e.issuer).join() && ax.entries[0].issuer === 'Three', ax.entries.map(e => e.issuer));
+
+  // ---- "Code copied" countdown
+  const T = { id: 't', type: 'totp', period: 30 }, S = { id: 's', type: 'steam' }, H = { id: 'h', type: 'hotp' };
+  const c1 = otp.startCopied(T, 1000.2);   // step 33 (990..1020)
+  check('1.2 copied: the step of the copied code (t=1000.2, 30 s -> 33)', c1.step === 33 && c1.period === 30);
+  let s1 = otp.copiedState(c1, 1000.2);
+  check('1.2 copied: 20 s left at t=1000.2, no next yet', s1.left === 20 && !s1.offerNext && !s1.expired && Math.abs(s1.frac - 19.8 / 30) < 1e-9, s1);
+  check('1.2 copied: the bar says it', otp.copiedText('MadeUp', s1) === 'Copied MadeUp code - changes in 20 s');
+  s1 = otp.copiedState(c1, 1015.5); check('1.2 copied: 5 s left (4.5) - offers the next code', s1.left === 5 && s1.offerNext, s1);
+  s1 = otp.copiedState(c1, 1014.5); check('1.2 copied: 6 s left (5.5) - not yet', s1.left === 6 && !s1.offerNext, s1);
+  s1 = otp.copiedState(c1, 1015.0); check('1.2 copied: exactly 5 s left - offered', s1.left === 5 && s1.offerNext);
+  s1 = otp.copiedState(c1, 1019.9); check('1.2 copied: 0.1 s left - still offered, 1 s shown', s1.left === 1 && s1.offerNext && !s1.expired);
+  s1 = otp.copiedState(c1, 1020); check('1.2 copied: at the change - expired, "has just changed"', s1.expired && s1.left === 0 && !s1.offerNext && !s1.gone && otp.copiedText('MadeUp', s1) === 'That MadeUp code has just changed.');
+  check('1.2 copied: the bar goes away a few seconds after', !otp.copiedState(c1, 1023.9).gone && otp.copiedState(c1, 1024).gone);
+  const cn = otp.startCopied(T, 1017, true), sn = otp.copiedState(cn, 1017);
+  check('1.2 copied: the next code copied at 3 s left - works in 3 s, then for 30 more', cn.step === 34 && sn.startsIn === 3 && sn.left === 33 && !sn.offerNext && otp.copiedText('MadeUp', sn) === 'Next MadeUp code copied - it works in 3 s', sn);
+  const sn2 = otp.copiedState(cn, 1021); check('1.2 copied: once the next code is the current one it counts down normally', sn2.startsIn === 0 && sn2.left === 29 && otp.copiedText('X', sn2) === 'Copied X code - changes in 29 s', sn2);
+  check('1.2 copied: and it offers the one after that near its end', otp.copiedState(cn, 1046).offerNext);
+  const c60 = otp.startCopied({ id: 'm', type: 'totp', period: 60 }, 59.5);
+  check('1.2 copied: 60 s codes (0.5 s left at t=59.5)', c60.step === 0 && otp.copiedState(c60, 59.5).left === 1 && otp.copiedState(c60, 59.5).offerNext);
+  check('1.2 copied: Steam Guard counts 30 s; HOTP codes don\'t expire (no bar)', otp.startCopied(S, 45).period === 30 && otp.startCopied(S, 45).step === 1 && otp.startCopied(H, 45) === null);
+  // the code the bar offers as "next" is the code of the next step
+  const nextT = (c1.step + 1) * c1.period, eT = mk('MadeUp', 'n'); otp.normalize(eT);
+  check('1.2 copied: "Copy the next code" is the code the list shows next', (await otp.codeFor(eT, nextT)) === (await otp.codeFor(eT, 1020 + 7)) && (await otp.codeFor(eT, nextT)) !== (await otp.codeFor(eT, 1000)));
+
+  // ---- Hallow Remote serves a fixed list of app files (src\Auth119.cs): a new file would not reach the phone without a Remote update
+  const served = ['index.html', 'app.css', 'app.js', 'otp.js', 'vault.js', 'qr.js', 'importers.js', 'scrypt.js', 'exporters.js', 'qrcode.js', 'sw.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-mask-512.png', 'apple-touch-icon.png'];
+  const have = fs.readdirSync(new URL('../app/', import.meta.url)).filter(f => !/\.md$/.test(f));
+  check('1.2: no app files beyond what Hallow Remote serves (' + have.length + ')', have.every(f => served.includes(f)), have.filter(f => !served.includes(f)));
+}
 console.log(fails ? fails + ' FAILED (' + passes + ' passed)' : 'ALL PASSED (' + passes + ')');
 process.exit(fails ? 1 : 0);
