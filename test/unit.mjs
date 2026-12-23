@@ -425,5 +425,178 @@ check('2FAS plain: 2 entries incl. Steam', tp.entries.length === 2 && tp.entries
   const have = fs.readdirSync(new URL('../app/', import.meta.url)).filter(f => !/\.md$/.test(f));
   check('1.2: no app files beyond what Hallow Remote serves (' + have.length + ')', have.every(f => served.includes(f)), have.filter(f => !served.includes(f)));
 }
+// ======== 1.3 ========
+{
+  const X = await import('../app/exporters.js');
+  const unhexB = s => new Uint8Array(s.replace(/\s+/g, '').match(/../g).map(x => parseInt(x, 16)));
+  const linkOf = hexs => 'otpauth-migration://offline?data=' + encodeURIComponent(otp.bytesToB64(unhexB(hexs)));
+  // ---- Google Authenticator "Transfer accounts" payloads, assembled byte by byte (field numbers from Google's MigrationPayload:
+  //      1 otp_parameters, 2 version, 3 batch_size, 4 batch_index, 5 batch_id; in OtpParameters 1 secret, 2 name, 3 issuer,
+  //      4 algorithm (1 SHA1, 2 SHA256, 3 SHA512, 4 MD5), 5 digits (1 six, 2 eight), 6 type (1 HOTP, 2 TOTP), 7 counter)
+  const hexA = ['0a 35',                                                  // otp_parameters, 53 bytes:
+    '0a 0a 48656c6c6f21deadbeef',                                         //   secret "Hello!" + de ad be ef (= JBSWY3DPEHPK3PXP)
+    '12 18 4578616d706c653a616c69636540676f6f676c652e636f6d',             //   name "Example:alice@google.com"
+    '1a 07 4578616d706c65',                                               //   issuer "Example"
+    '20 01', '28 01', '30 02',                                            //   SHA1, 6 digits, TOTP
+    '10 01', '18 01', '20 00',                                            // version 1, batch size 1, index 0
+    '28 aefaa7b3fbffffffff01'].join('').replace(/\s/g, '');               // batch id -1234567890 (an int32 sent as 10 bytes)
+  check('1.3 Google vector A: bytes as assembled', hexA === '0a350a0a48656c6c6f21deadbeef12184578616d706c653a616c69636540676f6f676c652e636f6d1a074578616d706c6520012801300210011801200028aefaa7b3fbffffffff01', hexA);
+  const linkA = 'otpauth-migration://offline?data=CjUKCkhlbGxvId6tvu8SGEV4YW1wbGU6YWxpY2VAZ29vZ2xlLmNvbRoHRXhhbXBsZSABKAEwAhABGAEgACiu%2Bqez%2B%2F%2F%2F%2F%2F8B';
+  check('1.3 Google vector A: the link (known answer)', linkOf(hexA) === linkA, linkOf(hexA));
+  const ga = I.parseGoogleMigration(linkA);
+  check('1.3 Google vector A: Example / alice@google.com, JBSWY3DPEHPK3PXP, SHA1, 6 digits, 30 s', ga.entries.length === 1 && ga.entries[0].issuer === 'Example' && ga.entries[0].label === 'alice@google.com' && ga.entries[0].secret === 'JBSWY3DPEHPK3PXP' && ga.entries[0].algo === 'SHA1' && ga.entries[0].digits === 6 && ga.entries[0].period === 30 && ga.entries[0].type === 'totp', ga);
+  check('1.3 Google vector A: negative batch id read as int32', ga.batch.id === -1234567890 && ga.batch.size === 1 && ga.batch.index === 0, ga.batch);
+  check('1.3 Google vector A: the code matches the same secret typed in', (await otp.codeFor(ga.entries[0], 59)) === (await otp.totp(otp.base32Decode('JBSWY3DPEHPK3PXP'), 59)));
+  // the base64 has + and / in it: a link pasted without its %-escapes must still read the same (URLSearchParams would turn + into a space)
+  const rawA = 'otpauth-migration://offline?data=' + decodeURIComponent(linkA.split('data=')[1]);
+  check('1.3 Google: a link with unescaped + / = in its data reads the same', rawA.includes('+') && rawA.includes('/') && I.parseGoogleMigration(rawA).entries[0].secret === 'JBSWY3DPEHPK3PXP', rawA);
+  check('1.3 Google: extra query fields around data are fine', I.parseGoogleMigration('otpauth-migration://offline?x=1&data=' + linkA.split('data=')[1] + '&y=2').entries.length === 1);
+  // vector B: the 2nd code of 2 - HOTP with a 2-byte counter and a non-ASCII issuer, then TOTP SHA256 / 8 digits with the issuer only in the
+  // name, plus fields this app doesn't know (a fixed32 inside, a fixed64 outside) that must be skipped
+  const hexB = ('0a 3b' + ' 0a 14 3132333435363738393031323334353637383930' + ' 12 0c 636f756e7465722d73697465' + ' 1a 0c 5ac3bc7269636820 42616e6b' + ' 20 01 28 01 30 01' + ' 38 ac02') +
+    (' 0a 3f' + ' 0a 20 3132333435363738393031323334353637383930313233343536373839303132' + ' 12 0e 46616b652047616d65733a73616d' + ' 1a 00' + ' 20 02 28 02 30 02' + ' 4d 01020304') +
+    ' 10 01 18 02 20 01 28 07 31 0102030405060708';
+  const gb = I.parseGoogleMigration(linkOf(hexB));
+  check('1.3 Google vector B: 2 accounts, code 2 of 2, batch 7', gb.entries.length === 2 && gb.batch.index === 1 && gb.batch.size === 2 && gb.batch.id === 7 && !gb.skipped.length, gb);
+  check('1.3 Google vector B: HOTP, counter 300, "Zürich Bank" (UTF-8)', gb.entries[0].type === 'hotp' && gb.entries[0].counter === 300 && gb.entries[0].issuer === 'Zürich Bank' && gb.entries[0].label === 'counter-site');
+  check('1.3 Google vector B: HOTP code = RFC 4226 key at counter 300', (await otp.codeFor(gb.entries[0], 0)) === (await otp.hotp(k20, 300)));
+  check('1.3 Google vector B: empty issuer taken from "Fake Games:sam"', gb.entries[1].issuer === 'Fake Games' && gb.entries[1].label === 'sam' && gb.entries[1].algo === 'SHA256' && gb.entries[1].digits === 8);
+  check('1.3 Google vector B: SHA256 8-digit code = RFC 6238 (t=59 -> 46119246)', (await otp.codeFor(gb.entries[1], 59)) === '46119246');
+  // vector C: SHA512, type and digits left unspecified (0 = TOTP, 6), and an MD5 one that can't be added
+  const hexC = '0a 28 0a 14 3132333435363738393031323334353637383930 12 04 6e6f6e65 1a 04 4e6f6e65 20 03 28 00 30 00' + ' 0a 26 0a 14 3132333435363738393031323334353637383930 12 03 6f6c64 1a 03 4d6435 20 04 28 01 30 02' + ' 10 01 18 01 20 00 28 01';
+  const gc = I.parseGoogleMigration(linkOf(hexC));
+  check('1.3 Google vector C: unspecified type / digits -> TOTP, 6; MD5 left out with a reason', gc.entries.length === 1 && gc.entries[0].type === 'totp' && gc.entries[0].digits === 6 && gc.entries[0].algo === 'SHA512' && gc.skipped.length === 1 && /MD5/.test(gc.skipped[0]), gc);
+  let cut = null; try { I.parseGoogleMigration(linkOf('0a 35 0a 0a 48656c6c6f')); } catch (x) { cut = x.message; }
+  check('1.3 Google: a payload cut short is refused (damaged), not misread', /damaged/.test(cut || ''), cut);
+  let nod = null; try { I.parseGoogleMigration('otpauth-migration://offline?foo=1'); } catch (x) { nod = x.message; }
+  check('1.3 Google: no data -> a plain message', /no data/.test(nod || ''), nod);
+  // several links in one text (a QR scanner's history, a note), in any order
+  const linkB = linkOf(hexB), linkB1 = gm([{ secret: [...k20], name: 'first-of-two', issuer: 'Batch7', algo: 1, digits: 1, type: 2 }], 0, 2, 7);
+  const many = I.googleLinks('scanned:\n"' + linkB + '"\n\n  ' + linkB1 + ' <- first\njunk otpauth-migration://offline?data=%%%');
+  check('1.3 Google: every link in a text is found (2 good, 1 damaged)', many.length === 3 && !many[0].error && !many[1].error && !!many[2].error, many.map(x => x.error || x.batch));
+  const pa = await I.parseAny(linkB + '\n' + linkB1);
+  check('1.3 parseAny: two export links -> kind google with both parts', pa.kind === 'google' && pa.parts.length === 2 && pa.parts[1].batch.index === 0);
+  // ---- the collector: codes in any order, a code read twice, separate exports kept apart, what's missing
+  const col = new I.GoogleCollector();
+  check('1.3 collector: code 2 of 2 first -> not complete, code 1 missing', col.add(I.parseGoogleMigration(linkB)) === 'new' && !col.complete && col.missing().join() === '1' && col.progress() === '1 of 2 codes read');
+  check('1.3 collector: the same code again is ignored', col.add(I.parseGoogleMigration(linkB)) === 'again' && col.count === 1);
+  check('1.3 collector: a damaged one is "bad"', col.add({ error: 'x' }) === 'bad' && col.add(null) === 'bad');
+  check('1.3 collector: then code 1 -> complete, in Google\'s order', col.add(I.parseGoogleMigration(linkB1)) === 'new' && col.complete && col.result().entries.map(e => e.issuer).join() === 'Batch7,Zürich Bank,Fake Games', col.result().entries.map(e => e.issuer));
+  col.add(ga); check('1.3 collector: another export (other batch id) counts on its own', col.complete && col.total === 3 && col.result().entries.length === 4);
+  const col2 = new I.GoogleCollector(); col2.add(I.parseGoogleMigration(gm([{ secret: [...k20], name: 'a', issuer: 'A', algo: 1, digits: 1, type: 2 }], 2, 3, 99)));
+  check('1.3 collector: 3 of a batch of 3 -> missing 1, 2', col2.missing().join() === '1,2' && col2.total === 3);
+  // the app's own transfer codes (1.1 export) come back through the collector, all 23 accounts
+  const lots = Array.from({ length: 23 }, (_, i) => { const e = { id: 'l' + i, type: 'totp', issuer: 'Fake' + i, label: 'u' + i, secret: otp.base32Encode(crypto.getRandomValues(new Uint8Array(10))), algo: 'SHA1', digits: 6, period: 30 }; otp.normalize(e); return e; });
+  const gx = X.googleMigration(lots, 8, -5), col3 = new I.GoogleCollector();
+  for (const u of gx.uris.slice().reverse()) col3.add(I.parseGoogleMigration(u));
+  check('1.3 collector: 3 transfer codes read backwards -> 23 accounts in order', col3.complete && col3.result().entries.map(e => e.issuer).join() === lots.map(e => e.issuer).join());
+
+  // ---- duplicates: the same secret is the same account, however it's written or named
+  const ex = [{ id: 'a', type: 'totp', issuer: 'Example', label: 'alice@google.com', secret: 'JBSWY3DPEHPK3PXP', secretFormat: 'base32' }, { id: 's', type: 'steam', secret: otp.bytesToB64(ss), secretFormat: 'base64' }];
+  check('1.3 duplicates: lower case with spaces = the same key', V.sameAccount(ex[0], { type: 'totp', secret: 'jbsw y3dp ehpk 3pxp' }));
+  check('1.3 duplicates: a Steam secret in base64 = the same in base32', V.sameAccount(ex[1], { type: 'steam', secret: otp.base32Encode(ss) }));
+  check('1.3 duplicates: same secret but HOTP is another account', !V.sameAccount(ex[0], { type: 'hotp', secret: 'JBSWY3DPEHPK3PXP' }));
+  const pv = V.previewImport(ex, [...ga.entries, ...gb.entries, Object.assign({}, gb.entries[0], { issuer: 'renamed' })]);
+  check('1.3 preview: here / new / new / twice', pv.map(p => p.dup || 'new').join() === 'here,new,new,twice', pv.map(p => p.dup));
+
+  // ---- groups
+  const mkE = (id, issuer, extra) => Object.assign({ id, type: 'totp', issuer, label: '', secret: 'JBSWY3DPEHPK3PXP', algo: 'SHA1', digits: 6, period: 30 }, extra || {});
+  const gd = { entries: [mkE('1', 'Work Mail', { group: ' Work ' }), mkE('2', 'Steam', { group: 'games' }), mkE('3', 'Bank', { fav: true, group: 'Money' }), mkE('4', 'Forum'), mkE('5', 'Epic', { group: 'Games' }), mkE('6', 'Blank', { group: '   ' })] };
+  check('1.3 groups: names tidied, "games" and "Games" are one group, empty ones dropped', V.groupNames(gd).join() === 'Work,games,Money' && gd.entries[4].group === 'games' && gd.entries[0].group === 'Work' && !('group' in gd.entries[5]), gd.groups);
+  check('1.3 groups: addGroup matches without case, too long names cut to 30', V.addGroup(gd, 'WORK') === 'Work' && V.addGroup(gd, 'x'.repeat(40)) === 'x'.repeat(30) && V.addGroup(gd, '  ') === '');
+  V.deleteGroup(gd, 'x'.repeat(30));
+  const sec = V.listSections(gd, '', '');
+  check('1.3 sections: Pinned, then groups in their order, then No group', sec.map(s => s.title + ':' + s.items.map(e => e.id).join('')).join(' | ') === 'Pinned:3 | Work:1 | games:25 | No group:46', sec.map(s => s.title + ':' + s.items.map(e => e.id).join('')));
+  check('1.3 sections: one group (filter chip) - pinned first, no headers', V.listSections(gd, 'Money', '').map(s => s.title + s.items.map(e => e.id).join('')).join() === '3');
+  check('1.3 sections: an unknown filter shows everything', V.listSections(gd, 'Nope', '').length === 4);
+  check('1.3 sections: no groups in use -> one list without a header', (() => { const s = V.listSections({ entries: [mkE('a', 'A'), mkE('b', 'B', { fav: true })] }, '', ''); return s.length === 1 && !s[0].title && s[0].items.map(e => e.id).join('') === 'ba'; })());
+  check('1.3 sections: fold a group, it stays folded (in data.ui)', V.toggleCollapsed(gd, 'g:games') === true && V.listSections(gd, '', '').find(s => s.key === 'g:games').collapsed && gd.ui.collapsed.includes('g:games'));
+  check('1.3 sections: searching opens folded groups and finds group names', (() => { const s = V.listSections(gd, '', 'games'); return s.length === 1 && !s[0].collapsed && s[0].items.length === 2; })());
+  check('1.3 sections: unfold', V.toggleCollapsed(gd, 'g:games') === false && !V.listSections(gd, '', '').find(s => s.key === 'g:games').collapsed);
+  V.setGroup(gd, ['4', '6'], 'New one');
+  check('1.3 groups: setGroup makes the group and moves accounts; counts', gd.entries[3].group === 'New one' && V.groupCounts(gd)['New one'] === 2 && V.groupNames(gd).at(-1) === 'New one');
+  V.setGroup(gd, ['6'], ''); check('1.3 groups: setGroup "" takes an account out', !('group' in gd.entries[5]));
+  gd.ui.filter = 'games'; V.toggleCollapsed(gd, 'g:games');
+  check('1.3 groups: rename keeps the chip and the fold', V.renameGroup(gd, 'GAMES', 'Play') === 'Play' && gd.entries[1].group === 'Play' && gd.ui.filter === 'Play' && gd.ui.collapsed.includes('g:Play') && V.groupNames(gd).join() === 'Work,Play,Money,New one');
+  check('1.3 groups: rename into another group merges them', V.renameGroup(gd, 'New one', 'work') === 'Work' && gd.entries[3].group === 'Work' && V.groupNames(gd).join() === 'Work,Play,Money');
+  check('1.3 groups: move a group down / not past the end', V.moveGroup(gd, 'Work', 1) === 1 && V.groupNames(gd).join() === 'Play,Work,Money' && V.moveGroup(gd, 'Money', 1) === -1);
+  check('1.3 groups: delete keeps its accounts (no group) and clears the chip', V.deleteGroup(gd, 'play') && gd.entries.length === 6 && !('group' in gd.entries[1]) && gd.ui.filter === '' && !gd.ui.collapsed.includes('g:Play'));
+  check('1.3 groups: merge a backup\'s names (new ones at the end)', V.mergeGroups(gd, ['money', 'Travel', 7]).join() === 'Work,Money,Travel');
+  { // big made-up lists stay quick
+    const big = { entries: Array.from({ length: 3000 }, (_, i) => mkE('b' + i, 'Site ' + i, { group: i % 7 ? 'Group ' + (i % 25) : undefined, fav: i % 50 === 0 })) };
+    const t1 = Date.now(); for (let k = 0; k < 20; k++) V.listSections(big, '', k % 2 ? 'site 1' : ''); const ms = Date.now() - t1;
+    check('1.3 sections: 3,000 accounts in 25 groups, 20 renders in ' + ms + ' ms (< 1500)', ms < 1500 && V.listSections(big, '', '').reduce((n, s) => n + s.items.length, 0) === 3000);
+  }
+  // groups and icons in the vault, backups (both kinds) and the backup reminder
+  {
+    const st = V.memoryStorage(), v = new V.Vault(st, { iterations: 100000 });
+    await v.create('made-up passcode 13');
+    v.data.entries.push(mkE('x1', 'GitHub', { group: 'Work', icon: 'code', pos: 0 }), mkE('x2', 'Steam', { group: 'Games', pos: 1 }), mkE('x3', 'Plain', { pos: 2 }));
+    V.groupNames(v.data); V.moveGroup(v.data, 'Games', -1); v.data.ui = { filter: 'Games', collapsed: ['g:Work'] }; await v.save(); v.lock();
+    await v.unlock('made-up passcode 13');
+    check('1.3 vault: groups, their order, icons and the folded / chosen state survive a restart', v.data.groups.join() === 'Games,Work' && v.data.entries[0].icon === 'code' && v.data.ui.filter === 'Games' && v.data.ui.collapsed[0] === 'g:Work');
+    check('1.3 vault: group names aren\'t readable in storage', !(await v.storedText()).includes('Games'));
+    const bk = await V.backupKeyFrom('made-up backup pw 13', 100000), text = await V.makeBackupWithKey(v.data.entries, bk, v.data.groups), d = await V.readAnyBackupData(text, 'made-up backup pw 13');
+    check('1.3 backup: groups (in order) and each account\'s group / icon', d.groups.join() === 'Games,Work' && d.entries[0].group === 'Work' && d.entries[0].icon === 'code' && d.entries[1].group === 'Games');
+    check('1.3 backup: readAnyBackup still gives the list of accounts', (await V.readAnyBackup(text, 'made-up backup pw 13')).length === 3);
+    const pc = await v.passcodeBackup(), dp = await V.readAnyBackupData(pc, 'made-up passcode 13');
+    check('1.3 backup: the passcode kind carries the groups too', dp.groups.join() === 'Games,Work' && dp.entries[1].group === 'Games');
+    const old = await V.makeBackup({ entries: [mkE('o1', 'Old')] }, 'made-up old pw', 100000), dold = await V.readAnyBackupData(old, 'made-up old pw');
+    check('1.3 backup: a backup without groups (1.2) opens with none', dold.groups.length === 0 && dold.entries.length === 1);
+    // 1.2's fingerprint, worked out the 1.2 way: accounts with no group / icon keep the same one (no "not in your latest backup" after the update)
+    const fnv = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, '0'); };
+    const e3 = v.data.entries[2], print12 = fnv(JSON.stringify([e3.type, e3.issuer, e3.label, e3.secret, e3.algo, e3.digits, e3.period, e3.notes || '']));
+    check('1.3 reminder: an account without a group or icon keeps its 1.2 fingerprint', V.entryPrint(e3) === print12);
+    V.markBackedUp(v.data, 'file', Date.now()); V.setGroup(v.data, ['x3'], 'Work');
+    check('1.3 reminder: putting an account in a group counts as a change', V.backupStatus(v.data, Date.now()).notIn === 1);
+    check('1.3 settings: vibrate on by default, also for settings saved by 1.2', V.defaultSettings().vibrate === true && (await v.settings()).vibrate === true);
+    const m = await st.get('meta'); m.settings = { lockMinutes: 5 }; await st.set('meta', m);
+    check('1.3 settings: a 1.2 settings record loads with vibrate on', (await v.settings()).vibrate === true && (await v.settings()).lockMinutes === 5 && (await v.setSettings({ vibrate: false })).vibrate === false);
+  }
+  // Aegis and 2FAS groups, both ways
+  {
+    const list = [mkE('a1', 'GitHub', { group: 'Work' }), mkE('a2', 'Steam', { group: 'Games' }), mkE('a3', 'Plain')];
+    const db = X.aegisDb(list);
+    check('1.3 Aegis export: groups as Aegis groups (uuid + name), each entry pointing at its own', db.groups.length === 2 && db.entries[0].groups[0] === db.groups.find(g => g.name === 'Work').uuid && db.entries[2].groups.length === 0);
+    const back = await I.parseAny(JSON.stringify({ version: 1, header: { slots: null, params: null }, db }));
+    check('1.3 Aegis import: groups come back (version 3)', back.entries.map(e => e.group || '-').join() === 'Work,Games,-');
+    const v2 = await I.parseAny(JSON.stringify({ version: 1, header: { slots: null, params: null }, db: { version: 2, entries: [{ type: 'totp', name: 'n', issuer: 'Old', group: 'Personal', info: { secret: 'JBSWY3DPEHPK3PXP', algo: 'SHA1', digits: 6, period: 30 } }] } }));
+    check('1.3 Aegis import: an older vault\'s "group" name', v2.entries[0].group === 'Personal');
+    const tf2 = { services: [{ name: 'MadeUpGit', secret: 'JBSWY3DPEHPK3PXP', groupId: 'g1', otp: { tokenType: 'TOTP' } }, { name: 'Other', secret: 'GEZDGNBVGY3TQOJQ', otp: {} }], groups: [{ id: 'g1', name: 'Dev stuff' }], schemaVersion: 4 };
+    const t2 = await I.parseAny(JSON.stringify(tf2));
+    check('1.3 2FAS import: groups by groupId', t2.entries[0].group === 'Dev stuff' && !t2.entries[1].group);
+  }
+
+  // ---- icons
+  const ai = (issuer, label) => V.autoIcon({ issuer, label });
+  check('1.3 icons: picked from the issuer', ai('GitHub') === 'github' && ai('Google') === 'google' && ai('Microsoft Account') === 'microsoft' && ai('Steam') === 'steam' && ai('Battle.net') === 'battlenet' && ai('EA') === 'ea' && ai('Twitter') === 'x' && ai('X') === 'x' && ai('Epic Games') === 'epic');
+  check('1.3 icons: from the label\'s domain when there is no issuer', ai('', 'alex@gmail.com') === 'google' && ai('', 'sam@proton.me') === 'proton');
+  check('1.3 icons: general words (bank, mail, NAS as a word)', ai('Example Bank') === 'bank' && ai('MadeUpMail') === 'mail' && ai('My NAS') === 'server' && ai('Acme Shop') === 'cart');
+  check('1.3 icons: no wrong guesses for plain names', ai('Test Forum') === null && ai('Nasdaq Fan Club') === null && ai('Digital Ocean') === null && ai('') === null && ai('Example') === null);
+  check('1.3 icons: every service icon is found from its own name', V.ICONS.filter(i => i.has || i.exact).every(i => V.autoIcon({ issuer: i.name }) === i.id), V.ICONS.filter(i => (i.has || i.exact) && V.autoIcon({ issuer: i.name }) !== i.id).map(i => i.id));
+  const ie = mkE('i', 'GitHub');
+  check('1.3 icons: automatic, letter, chosen, unknown id falls back to automatic', V.iconFor(ie).id === 'github' && V.setIcon(ie, 'letter') === 'letter' && V.iconFor(ie) === null && V.setIcon(ie, 'star') === 'star' && V.iconFor(ie).id === 'star' && V.setIcon(ie, 'auto') === 'auto' && !('icon' in ie) && V.iconFor(Object.assign({}, ie, { icon: 'no-such' })).id === 'github');
+  check('1.3 icons: setIcon refuses ids it doesn\'t know', V.setIcon(mkE('j', 'A', { icon: 'star' }), 'evil') === 'star');
+  const ids13 = V.ICONS.map(i => i.id), badShape = [];
+  for (const i of V.ICONS) {
+    if (!/^#[0-9a-f]{6}$/i.test(i.bg) || !i.name || !i.d.length) badShape.push(i.id + ' meta');
+    for (const [tag, at] of i.d) {
+      if (!V.ICON_TAGS.includes(tag)) badShape.push(i.id + ' ' + tag);
+      for (const k in at) { const val = String(at[k]); if (!V.ICON_ATTRS.includes(k) || /[<>"]|url\(|script|href/i.test(val)) badShape.push(i.id + ' ' + k + '=' + val); if (k === 'fill' || k === 'stroke') if (!/^(none|#[0-9a-f]{6}([0-9a-f]{2})?)$/i.test(val)) badShape.push(i.id + ' colour ' + val); }
+      if (tag === 'path' && !/^[MmLlHhVvCcSsQqAaZz0-9.,\s-]+$/.test(at.d)) badShape.push(i.id + ' d');
+    }
+  }
+  check('1.3 icons: ' + V.ICONS.length + ' icons, unique ids, only plain shapes and colours (nothing that could load or run anything)', new Set(ids13).size === ids13.length && V.ICONS.length >= 40 && !badShape.length, badShape);
+
+  // ---- vibration on copy (a stand-in for navigator)
+  const calls = [], nav = { vibrate: p => { calls.push(p); return true; } };
+  check('1.3 vibrate: a short buzz on copy (on by default)', otp.copyBuzz(V.defaultSettings(), nav) === true && calls[0] === otp.COPY_BUZZ);
+  check('1.3 vibrate: a double buzz for "Copy next"', otp.copyBuzz({ vibrate: true }, nav, true) === true && calls[1] === otp.NEXT_BUZZ);
+  check('1.3 vibrate: off in Settings -> no buzz', otp.copyBuzz({ vibrate: false }, nav) === false && calls.length === 2);
+  check('1.3 vibrate: a browser without vibrate (iPhone Safari) or one that throws -> nothing, no error', otp.copyBuzz({ vibrate: true }, {}) === false && !otp.canVibrate({}) && otp.copyBuzz({ vibrate: true }, { vibrate: () => { throw new Error('x'); } }) === false && otp.copyBuzz({ vibrate: true }, null) === false);
+  // ---- the version is the same everywhere
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')), swv = /VERSION = '([0-9.]+)'/.exec(fs.readFileSync(new URL('../app/sw.js', import.meta.url), 'utf8'))[1], appv = /VERSION = '([0-9.]+)'/.exec(fs.readFileSync(new URL('../app/app.js', import.meta.url), 'utf8'))[1];
+  check('1.3 version: package ' + pkg.version + ', service worker ' + swv + ', app ' + appv, pkg.version === '1.3.0' && swv === '1.3.0' && appv === '1.3');
+}
 console.log(fails ? fails + ' FAILED (' + passes + ' passed)' : 'ALL PASSED (' + passes + ')');
 process.exit(fails ? 1 : 0);
