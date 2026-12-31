@@ -596,7 +596,7 @@ check('2FAS plain: 2 entries incl. Steam', tp.entries.length === 2 && tp.entries
   check('1.3 vibrate: a browser without vibrate (iPhone Safari) or one that throws -> nothing, no error', otp.copyBuzz({ vibrate: true }, {}) === false && !otp.canVibrate({}) && otp.copyBuzz({ vibrate: true }, { vibrate: () => { throw new Error('x'); } }) === false && otp.copyBuzz({ vibrate: true }, null) === false);
   // ---- the version is the same everywhere
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')), swv = /VERSION = '([0-9.]+)'/.exec(fs.readFileSync(new URL('../app/sw.js', import.meta.url), 'utf8'))[1], appv = /VERSION = '([0-9.]+)'/.exec(fs.readFileSync(new URL('../app/app.js', import.meta.url), 'utf8'))[1];
-  check('1.3 version: package ' + pkg.version + ', service worker ' + swv + ', app ' + appv, pkg.version === '1.3.0' && swv === '1.3.0' && appv === '1.3');
+  check('1.4 version: package ' + pkg.version + ', service worker ' + swv + ', app ' + appv, pkg.version === '1.4.0' && swv === '1.4.0' && appv === '1.4');
 }
 console.log(fails ? fails + ' FAILED (' + passes + ' passed)' : 'ALL PASSED (' + passes + ')');
 process.exit(fails ? 1 : 0);

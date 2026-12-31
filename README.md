@@ -18,6 +18,7 @@ Your 2FA codes on your phone - a replacement for Microsoft Authenticator in the 
 - **Account icons (1.3):** a simple built-in icon for about 35 common services (Google, Microsoft, GitHub, Steam, Discord, Epic, PlayStation, Xbox, Battle.net, PayPal, Proton, Bitwarden...) and general ones (bank, mail, games, work, NAS...), chosen automatically from the site's name; the letter tile for everything else. Change it per account (... > Icon > Change). Drawn by the app - no logos are fetched from the internet.
 - **Groups (1.3):** put accounts in groups (Work, Games...): the list shows each group under its own heading - tap it to fold it away (kept after a restart; search still looks inside) - and chips above the list show one group at a time. Make, rename, order and fill groups in **Groups...** (or Settings > Manage groups); deleting a group never deletes its accounts. Groups are kept in your backups (and their order), and come along in Aegis exports and from Aegis / 2FAS imports.
 - **Vibrate on copy (1.3):** a short buzz when a code is copied (a double one for "Copy next"), on by default; Settings > Copying and groups. iPhone Safari doesn't let web apps vibrate. Keyboard: `/` searches, Esc goes back.
+- **The new Hallow look (1.4):** calm neutral greys and rounder corners, the same as the PC and phone apps.
 - **Nothing secret goes to the PC** unless you turn on the PC mirror (off by default; a sealed read-only copy of the accounts you pick, shown by Hallow Keys while it's unlocked - convenience over strength).
 
 ## Install on your Android phone (Chrome)
